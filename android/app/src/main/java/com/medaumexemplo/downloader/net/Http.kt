@@ -6,6 +6,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CancellationException
 
 /** Tiny blocking HTTP helpers; call them from Dispatchers.IO. */
 object Http {
@@ -23,17 +24,31 @@ object Http {
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
 
-    fun text(url: String, headers: Map<String, String> = emptyMap()): String {
+    /**
+     * [isActive] lets a coroutine caller stop a transfer: it is checked between
+     * reads, and a false answer throws [CancellationException].
+     */
+    fun text(url: String, headers: Map<String, String> = emptyMap(), isActive: () -> Boolean = { true }): String {
         val conn = open(url, headers)
         try {
             if (conn.responseCode !in 200..299) throw HttpException(conn.responseCode)
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val out = StringBuilder()
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val buf = CharArray(16 * 1024)
+                while (true) {
+                    if (!isActive()) throw CancellationException("canceled")
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    out.append(buf, 0, n)
+                }
+            }
+            return out.toString()
         } finally {
             conn.disconnect()
         }
     }
 
-    fun download(url: String, target: File, onProgress: (Float?) -> Unit = {}) {
+    fun download(url: String, target: File, isActive: () -> Boolean = { true }, onProgress: (Float?) -> Unit = {}) {
         val conn = open(url, emptyMap())
         try {
             if (conn.responseCode !in 200..299) throw HttpException(conn.responseCode)
@@ -43,6 +58,7 @@ object Http {
                 target.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
+                        if (!isActive()) throw CancellationException("canceled")
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)

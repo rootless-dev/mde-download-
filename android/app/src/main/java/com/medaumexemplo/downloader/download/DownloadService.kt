@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -24,6 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -104,8 +107,13 @@ class DownloadService : Service() {
         try {
             // yt-dlp runs blocking on this IO thread; Cancel kills its process by id.
             val result = Downloader(this@DownloadService).run(request, processId, workDir, listener)
-            val subfolder = if (request.action.name.startsWith("PLAYLIST")) Downloader.safeName(result.title ?: "Playlist").take(80) else ""
-            val saved = result.files.map { MediaStoreSaver.save(this, it, playlistFolder(it, workDir, subfolder)) }
+            val subfolder = if (request.action.name.startsWith("PLAYLIST")) Downloader.safeName(result.title ?: "Playlist", maxBytes = 120) else ""
+            // Cancel may land while a blocking step finishes; never publish a cancelled job.
+            val job = currentCoroutineContext()
+            val saved = result.files.map {
+                job.ensureActive()
+                MediaStoreSaver.save(this, it, playlistFolder(it, workDir, subfolder))
+            }
             Log.i(TAG, "job $jobId saved ${saved.map { "${it.name} (${it.size} bytes) -> ${it.uri}" }}")
             manager.notify(jobId, doneNotification(request, saved))
         } catch (e: CancellationException) {
@@ -224,12 +232,21 @@ class DownloadService : Service() {
         fun start(context: Context, request: DownloadRequest) =
             ContextCompat.startForegroundService(context, startIntent(context, request))
 
-        /** For notification actions: starts the download without opening any screen. */
+        /**
+         * For notification actions: starts the download without opening any screen.
+         * Extras don't count in PendingIntent identity, so the data URI carries the
+         * url and action; otherwise FLAG_UPDATE_CURRENT could retarget another
+         * notification's button that happens to share the request code.
+         */
         fun pendingStart(context: Context, request: DownloadRequest, requestCode: Int): PendingIntent {
-            val intent = startIntent(context, request)
+            val intent = startIntent(context, request).setData(
+                Uri.Builder().scheme("mdd").authority("download")
+                    .appendPath(request.action.name)
+                    .appendQueryParameter("url", request.url)
+                    .build(),
+            )
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) PendingIntent.getForegroundService(context, requestCode, intent, flags)
-            else PendingIntent.getService(context, requestCode, intent, flags)
+            return PendingIntent.getForegroundService(context, requestCode, intent, flags)
         }
     }
 }

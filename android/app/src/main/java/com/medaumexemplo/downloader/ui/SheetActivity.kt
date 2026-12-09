@@ -1,12 +1,16 @@
 package com.medaumexemplo.downloader.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
@@ -30,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,30 +70,73 @@ import kotlinx.coroutines.withContext
  */
 class SheetActivity : ComponentActivity() {
 
+    /** The link being shown; replaced when a new share or notification reuses this singleTask activity. */
+    private var shown by mutableStateOf<Detection?>(null)
+
+    /** A download waiting for the notification-permission answer, so its progress and result are visible. */
+    private var pending: DownloadRequest? = null
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Start either way: without the permission the download still runs, just silently.
+        pending?.let(::startAndClose)
+        pending = null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val text = when (intent?.action) {
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
-            else -> intent?.getStringExtra(EXTRA_URL)
-        }
-        val detection = LinkDetector.detect(text)
-        val match = (detection as? Detection.Match)?.takeIf { Suggestion.supportedActions(it).isNotEmpty() }
+        shown = detect(intent)
         setContent {
             MddTheme {
-                Sheet(match, (detection as? Detection.NoMatch)?.reason, onDismiss = ::finish) { action ->
-                    match ?: return@Sheet
-                    DownloadService.start(this, DownloadRequest(match.url, action.id, suggestionId = SuggestionNotifier.idFor(match.url)))
-                    finish()
+                val detection = shown
+                val match = supportedMatch(detection)
+                // Keyed by url so the header and its preview reload for a new link.
+                key(match?.url) {
+                    Sheet(match, (detection as? Detection.NoMatch)?.reason, onDismiss = ::finish) { action ->
+                        match ?: return@Sheet
+                        download(DownloadRequest(match.url, action.id, suggestionId = SuggestionNotifier.idFor(match.url)))
+                    }
                 }
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shown = detect(intent)
+    }
+
+    private fun download(request: DownloadRequest) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !SuggestionNotifier.canNotify(this)) {
+            pending = request
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startAndClose(request)
+        }
+    }
+
+    private fun startAndClose(request: DownloadRequest) {
+        DownloadService.start(this, request)
+        finish()
+    }
+
     companion object {
         private const val EXTRA_URL = "url"
 
+        private fun detect(intent: Intent?): Detection = LinkDetector.detect(
+            when (intent?.action) {
+                Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+                else -> intent?.getStringExtra(EXTRA_URL)
+            },
+        )
+
+        private fun supportedMatch(detection: Detection?): Detection.Match? =
+            (detection as? Detection.Match)?.takeIf { Suggestion.supportedActions(it).isNotEmpty() }
+
+        /** The data URI keeps PendingIntents for different links apart (extras don't count in their identity). */
         fun intent(context: Context, url: String): Intent = Intent(context, SheetActivity::class.java)
+            .setData(Uri.Builder().scheme("mdd").authority("sheet").appendQueryParameter("url", url).build())
             .putExtra(EXTRA_URL, url)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
     }

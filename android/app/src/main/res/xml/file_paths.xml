@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Android 8-9 only: files saved straight into Download/Me dá um Download. -->
-<paths>
-    <external-path name="downloads" path="Download/" />
-</paths>

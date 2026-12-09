@@ -13,6 +13,7 @@ import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.json.JSONObject
 import java.io.File
 
@@ -79,16 +80,18 @@ class Downloader(private val context: Context) {
         val info = Preview.fetch(match)
         info.title?.let(listener::title)
         val name = safeName(if (info.title != null) "${info.title} [$id] thumbnail" else "youtube_${id}_thumbnail") + ".jpg"
+        val job = currentCoroutineContext()
         for (size in listOf("maxresdefault", "sddefault", "hqdefault")) {
-            currentCoroutineContext().ensureActive()
+            job.ensureActive()
             val file = File(workDir, name)
             try {
-                Http.download(Preview.youtubeThumb(id, size), file) { listener.progress(it, "") }
+                Http.download(Preview.youtubeThumb(id, size), file, isActive = { job.isActive }) { listener.progress(it, "") }
                 return Result(listOf(file), info.title, workDir)
             } catch (e: Exception) {
                 file.delete()
             }
         }
+        job.ensureActive()
         throw Failure("Não encontrei a thumbnail desse vídeo.")
     }
 
@@ -110,10 +113,11 @@ class Downloader(private val context: Context) {
         title?.let(listener::title)
 
         val track = TrackPicker.fromInfo(info) ?: throw Failure("Esse vídeo não tem legenda pronta.")
-        currentCoroutineContext().ensureActive()
+        val job = currentCoroutineContext()
+        job.ensureActive()
         listener.progress(null, "Baixando legenda")
         val body = try {
-            Http.text(track.url)
+            Http.text(track.url, isActive = { job.isActive })
         } catch (e: Http.HttpException) {
             throw Failure(if (e.status == 429) "Muitas requisições seguidas. Tenta de novo em instantes." else "Não consegui baixar a legenda (erro ${e.status}).")
         }
@@ -132,12 +136,36 @@ class Downloader(private val context: Context) {
     companion object {
         private const val TAG = "MDD.Download"
 
-        /** File-system safe name, at most ~150 chars. */
-        fun safeName(name: String): String = name
-            .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .take(150)
-            .ifEmpty { "download" }
+        /**
+         * File-system safe name of at most [maxBytes] UTF-8 bytes. File names are
+         * limited to 255 bytes, not characters, so a CJK title must be cut by bytes;
+         * the default leaves room for an extension and a " (1)" collision suffix.
+         */
+        fun safeName(name: String, maxBytes: Int = 200): String = truncateUtf8(
+            name
+                .replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim(),
+            maxBytes,
+        ).trim().ifEmpty { "download" }
+
+        /** Longest prefix of [text] within [maxBytes] UTF-8 bytes, never splitting a code point. */
+        internal fun truncateUtf8(text: String, maxBytes: Int): String {
+            var bytes = 0
+            var end = 0
+            while (end < text.length) {
+                val codePoint = text.codePointAt(end)
+                val size = when {
+                    codePoint < 0x80 -> 1
+                    codePoint < 0x800 -> 2
+                    codePoint < 0x10000 -> 3
+                    else -> 4
+                }
+                if (bytes + size > maxBytes) break
+                bytes += size
+                end += Character.charCount(codePoint)
+            }
+            return text.substring(0, end)
+        }
     }
 }

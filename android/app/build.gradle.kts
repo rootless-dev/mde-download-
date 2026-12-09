@@ -9,7 +9,8 @@ android {
 
     defaultConfig {
         applicationId = "com.medaumexemplo.downloader"
-        minSdk = 26
+        // Android 10+: saving to Download/ through MediaStore needs no storage permission.
+        minSdk = 29
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"

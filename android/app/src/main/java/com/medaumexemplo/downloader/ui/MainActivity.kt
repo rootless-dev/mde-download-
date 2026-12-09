@@ -186,6 +186,8 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(14.dp))
                     ActionButtons(Suggestion.supportedActions(match), onAction = { action ->
                         DownloadService.start(this@MainActivity, DownloadRequest(match.url, action.id, suggestionId = SuggestionNotifier.idFor(match.url)))
+                        // Progress, Cancel and the result only exist as notifications, monitor or not.
+                        if (!notificationsOn) askNotifications = true
                         started = "Baixando… acompanhe na notificação."
                     })
                     Spacer(Modifier.height(12.dp))
